@@ -13,7 +13,7 @@
 
 mod binary;
 mod model;
-mod pmx;
+pub mod pmx;
 mod spring;
 mod vrm;
 
@@ -44,6 +44,8 @@ pub fn load(path: impl AsRef<Path>) -> Result<Model> {
 /// The extension selects the format (case insensitive). Its directory anchors
 /// PMX texture paths and its file stem supplies the VRM title. Existing PMX
 /// textures are checked on disk to ensure they stay under the model directory.
+/// PMX input is validated in full, including morphs, physics and the 2.1 tail.
+/// Truncated or invalid PMX input returns an error rather than a partial model.
 pub fn parse(path: impl AsRef<Path>, bytes: &[u8]) -> Result<Model> {
     ensure!(bytes.len() <= MAX_BYTES, "文件超出限制");
     let path = path.as_ref();

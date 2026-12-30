@@ -10,10 +10,6 @@ impl<'a> Reader<'a> {
         self.0 = tail;
         Ok(data)
     }
-    pub fn skip(&mut self, n: usize) -> Result<()> {
-        self.take(n)?;
-        Ok(())
-    }
     pub fn u8(&mut self) -> Result<u8> {
         Ok(self.take(1)?[0])
     }

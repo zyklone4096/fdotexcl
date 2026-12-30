@@ -79,13 +79,10 @@ fn load_resolves_textures_and_preserves_skinning_and_physics() -> Result<()> {
 }
 
 #[test]
-fn only_optional_physics_can_be_truncated() -> Result<()> {
+fn truncated_data_and_texture_path_escape_are_rejected() -> Result<()> {
     let mut bytes = triangle("body.png");
     bytes.pop();
-    let model = parse("example.pmx", &bytes)?;
-    assert!(model.info["physics_warning"].is_string());
-    assert!(model.bodies.is_empty());
-    assert_eq!(model.vertices.len(), 3);
+    assert!(parse("example.pmx", &bytes).is_err());
     assert!(parse("example.pmx", &bytes[..50]).is_err());
     assert!(parse("example.pmx", &triangle(r"..\outside.png")).is_err());
     Ok(())

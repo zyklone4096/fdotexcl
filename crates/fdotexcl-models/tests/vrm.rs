@@ -1,3 +1,6 @@
+// Copyright 2026 Zyklone
+// SPDX-License-Identifier: Apache-2.0
+
 use anyhow::Result;
 use fdotexcl_models::{NONE, Texture, parse};
 use serde_json::{Value, json};

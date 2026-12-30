@@ -1,3 +1,6 @@
+// Copyright 2026 Zyklone
+// SPDX-License-Identifier: Apache-2.0
+
 //! PMX 2.0/2.1 and VRM 0.x/1.0 import, before retargeting or texture decoding.
 //!
 //! ```no_run

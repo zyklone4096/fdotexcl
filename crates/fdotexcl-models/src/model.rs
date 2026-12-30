@@ -1,3 +1,6 @@
+// Copyright 2026 Zyklone
+// SPDX-License-Identifier: Apache-2.0
+
 use crate::Spring;
 use glam::{DVec2, DVec3};
 use serde_json::Value;

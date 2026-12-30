@@ -1,3 +1,6 @@
+// Copyright 2026 Zyklone
+// SPDX-License-Identifier: Apache-2.0
+
 //! Decode VRM spring joints before retargeting. Points here are in the
 //! original glTF model space, including the collider node's TRS.
 use crate::NONE;

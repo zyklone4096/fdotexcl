@@ -1,3 +1,6 @@
+// Copyright 2026 Zyklone
+// SPDX-License-Identifier: Apache-2.0
+
 use crate::{Body, Joint, Model, NONE, Part, Texture, Vertex, binary::Reader};
 use anyhow::{Context, Result, bail, ensure};
 use glam::DVec2;

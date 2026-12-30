@@ -1,3 +1,6 @@
+// Copyright 2026 Zyklone
+// SPDX-License-Identifier: Apache-2.0
+
 use anyhow::{Context, Result, ensure};
 use glam::DVec3;
 pub struct Reader<'a>(pub &'a [u8]);

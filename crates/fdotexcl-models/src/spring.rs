@@ -5,20 +5,54 @@
 //! original glTF model space, including the collider node's TRS.
 use crate::NONE;
 use anyhow::{Context, Result, ensure};
-use glam::{DMat4, DVec3};
+use glam::{DMat3, DMat4, DQuat, DVec3};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
-/// A VRM capsule in model space. For a sphere, the endpoints coincide.
+/// A VRM collider in model space. For a sphere, the endpoints coincide.
 #[derive(Clone, Debug)]
 pub struct Collider {
     pub bone: usize,
     pub start: DVec3,
     pub end: DVec3,
     pub radius: f64,
+    pub kind: ColliderKind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ColliderKind {
+    Sphere {
+        inside: bool,
+    },
+    Capsule {
+        inside: bool,
+    },
+    /// `start` is a point on the plane; `radius` and `end` are unused.
+    Plane {
+        normal: DVec3,
+    },
+}
+
+/// Spring joint limits. Angles are radians; rotation is relative to the
+/// default Head-to-Tail orientation in the joint's local coordinate system.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpringLimit {
+    Cone {
+        angle: f64,
+        rotation: DQuat,
+    },
+    Hinge {
+        angle: f64,
+        rotation: DQuat,
+    },
+    Spherical {
+        pitch: f64,
+        yaw: f64,
+        rotation: DQuat,
+    },
 }
 
 /// One simulated VRM segment from the pivot of `bone` to `tip` in model space.
@@ -36,6 +70,71 @@ pub struct Spring {
     pub chain: usize,
     /// First chain sharing the same center and collider set.
     pub family: usize,
+    pub limit: Option<SpringLimit>,
+}
+
+fn nonnegative(v: &Value, default: f64) -> Result<f64> {
+    let n = if v.is_null() {
+        default
+    } else {
+        v.as_f64().context("无效的 VRM 物理数值")?
+    };
+    ensure!(n.is_finite() && n >= 0., "VRM 物理参数必须非负且有限");
+    Ok(n)
+}
+
+fn limit(v: &Value) -> Result<Option<SpringLimit>> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    ensure!(
+        v["specVersion"].is_null() || v["specVersion"] == "1.0",
+        "不支持的弹簧限制版本"
+    );
+    let l = &v["limit"];
+    let kinds: Vec<_> = ["cone", "hinge", "spherical"]
+        .into_iter()
+        .filter(|k| !l[*k].is_null())
+        .collect();
+    ensure!(kinds.len() == 1, "弹簧限制必须指定一种类型");
+    let key = kinds[0];
+    let p = &l[key];
+    let rotation = if p["rotation"].is_null() {
+        DQuat::IDENTITY
+    } else {
+        let a = p["rotation"].as_array().context("无效的弹簧限制旋转")?;
+        ensure!(a.len() == 4, "无效的弹簧限制旋转长度");
+        let mut q = [0.; 4];
+        for (i, v) in a.iter().enumerate() {
+            q[i] = v.as_f64().context("无效的弹簧限制旋转")?;
+        }
+        let q = DQuat::from_array(q);
+        ensure!(
+            q.is_finite() && q.length_squared() > 1e-20,
+            "无效的弹簧限制旋转"
+        );
+        q.normalize()
+    };
+    let angle = |name: &str, max: f64| -> Result<f64> {
+        ensure!(!p[name].is_null(), "弹簧限制缺少角度");
+        Ok(nonnegative(&p[name], 0.)?.min(max))
+    };
+    use std::f64::consts::{FRAC_PI_2, PI};
+    Ok(Some(match key {
+        "cone" => SpringLimit::Cone {
+            angle: angle("angle", PI)?,
+            rotation,
+        },
+        "hinge" => SpringLimit::Hinge {
+            angle: angle("angle", PI)?,
+            rotation,
+        },
+        _ => SpringLimit::Spherical {
+            pitch: angle("pitch", PI)?,
+            yaw: angle("yaw", FRAC_PI_2)?,
+            rotation,
+        },
+    }))
 }
 
 fn array(v: &Value) -> &[Value] {
@@ -63,10 +162,14 @@ fn xyz(v: &Value, default: DVec3, v1: bool) -> Result<DVec3> {
         ))
     }
 }
-fn collider(bone: usize, shape: &Value, world: &[DMat4], v1: bool) -> Result<Collider> {
+fn collider(bone: usize, shape: &Value, world: &[DMat4], v1: bool, kind: &str) -> Result<Collider> {
     let m = world[bone];
     let pos = xyz(&shape["offset"], DVec3::ZERO, v1)?;
-    let tail = xyz(&shape["tail"], pos, v1)?;
+    let tail = if kind == "capsule" {
+        xyz(&shape["tail"], DVec3::ZERO, v1)?
+    } else {
+        pos
+    };
     let scale = (0..3)
         .map(|i| m.col(i).truncate().length())
         .fold(0., f64::max);
@@ -74,7 +177,26 @@ fn collider(bone: usize, shape: &Value, world: &[DMat4], v1: bool) -> Result<Col
         bone,
         start: m.transform_point3(pos),
         end: m.transform_point3(tail),
-        radius: shape["radius"].as_f64().unwrap_or(0.) * scale,
+        radius: nonnegative(&shape["radius"], 0.)? * scale,
+        kind: match kind {
+            "plane" => {
+                let normal = DMat3::from_mat4(m).inverse().transpose()
+                    * xyz(&shape["normal"], DVec3::Z, true)?;
+                ensure!(
+                    normal.is_finite() && normal.length_squared() > 1e-20,
+                    "无效的 VRM 碰撞平面法线"
+                );
+                ColliderKind::Plane {
+                    normal: normal.normalize(),
+                }
+            }
+            "capsule" => ColliderKind::Capsule {
+                inside: shape["inside"] == true,
+            },
+            _ => ColliderKind::Sphere {
+                inside: shape["inside"] == true,
+            },
+        },
     };
     ensure!(
         c.start.is_finite() && c.end.is_finite() && c.radius.is_finite(),
@@ -96,6 +218,12 @@ pub(super) fn load(
         &ext["VRM"]["secondaryAnimation"]
     };
     let springs = array(&data[if v1 { "springs" } else { "boneGroups" }]);
+    if v1 {
+        ensure!(
+            data["specVersion"].is_null() || data["specVersion"] == "1.0",
+            "不支持的弹簧版本"
+        );
+    }
     if springs.is_empty() {
         return Ok(vec![]);
     }
@@ -105,13 +233,33 @@ pub(super) fn load(
     let mut colliders = Vec::new();
     let mut groups = Vec::new();
     for c in array(&data["colliders"]) {
-        let shape = &c["shape"];
-        let shape = if shape["capsule"].is_object() {
-            &shape["capsule"]
+        let extended = &c["extensions"]["VRMC_springBone_extended_collider"];
+        let shape = if extended.is_null() {
+            &c["shape"]
         } else {
-            &shape["sphere"]
+            ensure!(
+                extended["specVersion"].is_null()
+                    || extended["specVersion"] == "1.0"
+                    || extended["specVersion"] == "1.0-draft",
+                "不支持的扩展碰撞体版本"
+            );
+            &extended["shape"]
         };
-        colliders.push(collider(node(&c["node"])?, shape, world, v1)?);
+        let kinds: Vec<_> = ["capsule", "sphere", "plane"]
+            .into_iter()
+            .filter(|k| shape[*k].is_object())
+            .collect();
+        ensure!(
+            kinds.len() == 1 && (kinds[0] != "plane" || !extended.is_null()),
+            "无效的 VRM 碰撞体形状"
+        );
+        colliders.push(collider(
+            node(&c["node"])?,
+            &shape[kinds[0]],
+            world,
+            v1,
+            kinds[0],
+        )?);
     }
     for g in array(&data["colliderGroups"]) {
         let mut ids = Vec::new();
@@ -120,7 +268,7 @@ pub(super) fn load(
                 ids.push(id(c, colliders.len())?);
             } else {
                 ids.push(colliders.len());
-                colliders.push(collider(node(&g["node"])?, c, world, false)?);
+                colliders.push(collider(node(&g["node"])?, c, world, false, "sphere")?);
             }
         }
         groups.push(ids);
@@ -131,7 +279,8 @@ pub(super) fn load(
     let mut families = BTreeMap::new();
     for (chain, s) in springs.iter().enumerate() {
         let center = match s["center"].as_i64() {
-            None | Some(-1) => None,
+            None if s["center"].is_null() => None,
+            Some(-1) if !v1 => None,
             _ => Some(node(&s["center"])?),
         };
         let mut ids = BTreeSet::new();
@@ -144,11 +293,10 @@ pub(super) fn load(
         let contacts: Arc<[Collider]> = ids.iter().map(|&i| colliders[i].clone()).collect();
         let family = *families.entry((center, ids)).or_insert(chain);
         let mut add = |bone: usize, tip: DVec3, params: &Value| -> Result<()> {
-            let gravity = xyz(&params["gravityDir"], -DVec3::Y, v1)?.normalize_or_zero()
-                * params["gravityPower"]
-                    .as_f64()
-                    .unwrap_or(0.)
-                    .clamp(0., 100.);
+            let gravity = xyz(&params["gravityDir"], -DVec3::Y, v1)?
+                * nonnegative(&params["gravityPower"], 0.)?;
+            let drag = nonnegative(&params["dragForce"], 0.5)?;
+            ensure!(drag <= 1., "VRM dragForce 超出范围");
             ensure!(
                 point(bone).is_finite() && tip.is_finite() && gravity.is_finite(),
                 "无效的 VRM 弹簧骨骼"
@@ -160,27 +308,43 @@ pub(super) fn load(
                 chain,
                 family,
                 gravity,
-                stiffness: params["stiffness"]
-                    .as_f64()
-                    .or_else(|| params["stiffiness"].as_f64())
-                    .unwrap_or(1.)
-                    .clamp(0., 100.),
-                drag: params["dragForce"].as_f64().unwrap_or(0.5).clamp(0., 1.),
-                radius: params["hitRadius"].as_f64().unwrap_or(0.).clamp(0., 1.),
+                stiffness: nonnegative(&params[if v1 { "stiffness" } else { "stiffiness" }], 1.)?,
+                drag,
+                radius: nonnegative(&params["hitRadius"], 0.)?,
                 colliders: contacts.clone(),
+                limit: if v1 {
+                    limit(&params["extensions"]["VRMC_springBone_limit"])?
+                } else {
+                    None
+                },
             });
             Ok(())
         };
         if v1 {
+            let joints = array(&s["joints"])
+                .iter()
+                .map(|j| node(&j["node"]))
+                .collect::<Result<Vec<_>>>()?;
+            ensure!(!joints.is_empty(), "VRM 弹簧链不能为空");
+            if let Some(center) = center {
+                let mut k = joints[0];
+                while k != center && k != NONE {
+                    k = parents[k];
+                }
+                ensure!(k == center, "VRM 弹簧中心必须是首关节或其祖先");
+            }
             // Parameters belong to the head of a pair. A terminal node
             // supplies a position only, never an extra simulated segment.
-            for pair in array(&s["joints"]).windows(2) {
-                let k = node(&pair[0]["node"])?;
-                let end = node(&pair[1]["node"])?;
-                if !seen[k] && k != end {
-                    seen[k] = true;
-                    add(k, point(end), &pair[0])?;
+            for (i, pair) in joints.windows(2).enumerate() {
+                let [k, end] = [pair[0], pair[1]];
+                ensure!(k != end && !seen[k], "重复的 VRM 弹簧关节");
+                let mut ancestor = parents[end];
+                while ancestor != k && ancestor != NONE {
+                    ancestor = parents[ancestor];
                 }
+                ensure!(ancestor == k, "VRM 弹簧尾节点必须是头节点的后代");
+                seen[k] = true;
+                add(k, point(end), &s["joints"][i])?;
             }
         } else {
             // Traverse iteratively, keeping sibling chains independent.

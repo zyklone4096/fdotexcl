@@ -33,6 +33,8 @@ pub struct Model {
     /// Original PMX fields that supplement the common geometry and skeleton.
     /// Vertex, material and bone indices match `vertices`, `parts` and `names`.
     pub pmx: Option<crate::pmx::Pmx>,
+    /// Decoded VRM source data, including expressions, morphs and materials.
+    pub vrm: Option<crate::vrm::Vrm>,
 }
 
 #[derive(Clone, Debug)]

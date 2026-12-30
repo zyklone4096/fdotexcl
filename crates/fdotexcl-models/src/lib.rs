@@ -15,13 +15,13 @@ mod binary;
 mod model;
 pub mod pmx;
 mod spring;
-mod vrm;
+pub mod vrm;
 
 use anyhow::{Context, Result, bail, ensure};
 use std::{fs::File, io::Read, path::Path};
 
 pub use model::{Body, Joint, Model, NONE, Part, Texture, Vertex};
-pub use spring::{Collider, Spring};
+pub use spring::{Collider, ColliderKind, Spring, SpringLimit};
 
 const MAX_BYTES: usize = 256 << 20;
 
